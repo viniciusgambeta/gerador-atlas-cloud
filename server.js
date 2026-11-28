@@ -851,6 +851,14 @@ async function run3dItem(batch, item) {
     const caps = capsById[variant.id];
     const r = { prompt: batch.prompt, images: batch.inputs.images, options: batch.options || {} };
     const ids = [...r.images.map((i) => i.id), ...d3OptionRefs(r.options[item.family])];
+    const rules = (caps.image && caps.image.rules) || (caps.views && caps.views.rules);
+    const room = dmapper.imageRoom(caps);
+    for (const [n, img] of r.images.slice(0, room).entries()) {
+      const ref = db.refs[img.id];
+      const st = ref ? await fsp.stat(path.join(REFS, ref.file)).catch(() => null) : null;
+      const why = ref ? dmapper.imageProblem(rules, { ext: path.extname(ref.file).slice(1).toLowerCase(), bytes: st ? st.size : 0, w: ref.w, h: ref.h }) : null;
+      if (why) throw new Error(`${fam.name} ${why}${r.images.length > 1 ? ` (imagem ${n + 1})` : ''}. Converta a imagem e tente de novo.`);
+    }
     const urls = new Map(await Promise.all(ids.map(async (id) => [id, await remoteRef(id)])));
     const { body, error, used } = dmapper.buildBody(variant.id, caps, batch.mode, d3Input(r, item.family, (id) => urls.get(id)));
     if (error) throw new Error(error);
@@ -878,8 +886,12 @@ async function run3dItem(batch, item) {
   }
 }
 
-// Nome amigável de cada arquivo que o modelo devolveu, tirado do endereço de origem
-function d3Label(src, ext, kind) {
+// Nome amigável de cada arquivo que o modelo devolveu. type vem da resposta ("files"), quando ela traz;
+// sem isso, vale o nome do arquivo.
+const D3_TYPES = { PREVIEW: 'Miniatura', TEXTURE_IMAGE: 'Mapa de textura', MTL: 'Material do OBJ', PRE_REMESHED_GLB: 'Malha antes do remesh' };
+function d3Label(src, ext, kind, type) {
+  if (D3_TYPES[type]) return D3_TYPES[type];
+  if (ext === 'mtl') return D3_TYPES.MTL;
   const name = decodeURIComponent(String(src).split(/[?#]/)[0].split('/').pop() || '').toLowerCase();
   if (kind === 'image') return /alpha|rgba|transparent/.test(name) ? 'Miniatura sem fundo' : /(^|[^a-z])(back|left|right|side)([^a-z]|$)|multi[-_]?view/.test(name) ? 'Miniatura de outro ângulo' : 'Miniatura';
   if (kind === 'video') return 'Vídeo do modelo girando';
@@ -897,18 +909,26 @@ async function finish3d(batch, item, d) {
   await fsp.mkdir(dir, { recursive: true });
   const outputs = [];
   let n = 0;
-  const save = async (buf, ext, kind, src, label) => {
+  // o que a resposta diz de cada arquivo: tipo ("GLB", "TEXTURE_IMAGE", "PREVIEW"...) e nome original
+  const told = new Map();
+  for (const f of Array.isArray(d.files) ? d.files : []) if (f && typeof f.url === 'string') told.set(f.url, { type: String(f.type || '').toUpperCase(), name: String(f.file_name || '') });
+  const preview = typeof d.thumbnail === 'string' && d.thumbnail ? d.thumbnail : null;
+  const save = async (buf, ext, kind, src, label, name) => {
     const file = `${item.id}_${n++}.${ext}`;
     await fsp.writeFile(path.join(dir, file), buf);
     const o = { url: `/media/models3d/${day}/${file}`, kind, ext, bytes: buf.length, remote: src && !src.startsWith('data:') ? src : null };
     if (label) o.label = label;
+    // o nome original importa: o OBJ procura o MTL pelo nome, e o MTL procura as texturas
+    if (name && /^[\w .()-]{1,120}$/.test(name)) o.name = name;
     if (ext === 'glb') { const info = meshfile.glbInfo(buf); if (info) o.mesh = info; }
     outputs.push(o);
   };
   for (const src of srcs) {
     try {
       const { buf } = await download(src, 20 * 60e3); // malhas com milhões de polígonos passam fácil de 100 MB
-      const t = meshfile.sniff(buf, src.startsWith('data:') ? '' : src);
+      const info = told.get(src) || {};
+      const fname = info.name || (src.startsWith('data:') ? '' : decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() || ''));
+      const t = meshfile.sniff(buf, fname || src);
       if (t.kind === 'zip') {
         // Seed3D e alguns formatos chegam dentro de um .zip: o modelo sai dele; pacote com vários arquivos fica inteiro
         const entries = meshfile.zipEntries(buf);
@@ -919,7 +939,11 @@ async function finish3d(batch, item, d) {
           if (glb) await save(meshfile.zipRead(buf, glb.e), 'glb', 'model', src);
           await save(buf, 'zip', 'file', src, inner.length ? `Pacote com ${[...new Set(inner.map((x) => x.ext.toUpperCase()))].join(', ')} e texturas` : 'Pacote de arquivos');
         }
-      } else if (t.kind === 'model' || t.kind === 'image' || t.kind === 'video') await save(buf, t.ext, t.kind, src, d3Label(src, t.ext, t.kind));
+      } else if (t.kind === 'model' || t.kind === 'image' || t.kind === 'video' || t.kind === 'file') {
+        const type = info.type || (t.kind === 'image' && src === preview ? 'PREVIEW' : '');
+        await save(buf, t.ext, t.kind, src, d3Label(src, t.ext, t.kind, type), fname);
+        if (t.kind === 'image') outputs[outputs.length - 1].role = type === 'PREVIEW' ? 'preview' : type === 'TEXTURE_IMAGE' ? 'texture' : '';
+      }
       // o resto (metadados em JSON, por exemplo) não interessa
     } catch { /* tenta os outros arquivos */ }
   }
@@ -928,8 +952,17 @@ async function finish3d(batch, item, d) {
   // o GLB vem primeiro: é o que o visualizador abre
   const rank = (o) => (o.kind === 'model' ? (o.ext === 'glb' ? (o.label ? 1 : 0) : 2) : o.kind === 'file' ? 3 : o.kind === 'video' ? 4 : 5);
   outputs.sort((a, b) => rank(a) - rank(b));
-  const thumb = outputs.find((o) => o.kind === 'image' && o.label === 'Miniatura') || outputs.find((o) => o.kind === 'image');
+  // Miniatura: a que a resposta aponta. Sem essa informação, vale a regra da documentação: as imagens que vêm
+  // antes são mapas de textura e a miniatura é a última.
+  const images = outputs.filter((o) => o.kind === 'image');
+  if (images.length && !images.some((o) => o.role)) {
+    const last = [...images].reverse().find((o) => o.label === 'Miniatura') || images[images.length - 1];
+    last.role = 'preview';
+    for (const o of images) if (o !== last && o.label === 'Miniatura') { o.role = 'texture'; o.label = D3_TYPES.TEXTURE_IMAGE; }
+  }
+  const thumb = images.find((o) => o.role === 'preview');
   if (thumb) item.thumb = thumb.url;
+  for (const o of outputs) delete o.role;
   const settled = applyCost(item, d, item.unitPrice);
   if (!settled && item.quoteExact) item.costEstimated = false;
   item.outputs = outputs;
@@ -1757,8 +1790,8 @@ route('GET', '/api/items/([\\w-]+)/pack', async (req, res, url, m) => {
     const full = localOutputPath(o.url);
     if (!full) continue;
     const base = o.kind === 'image' ? 'miniatura' : o.kind === 'video' ? 'video' : o.kind === 'file' ? 'pacote' : /antes do remesh/i.test(o.label || '') ? 'modelo-antes-do-remesh' : /geometria/i.test(o.label || '') ? 'modelo-so-geometria' : 'modelo';
-    let name = `${base}.${o.ext}`;
-    for (let n = 2; taken.has(name); n++) name = `${base}-${n}.${o.ext}`;
+    let name = o.name || `${base}.${o.ext}`;
+    for (let n = 2; taken.has(name); n++) name = `${(o.name || base).replace(/\.[a-z0-9]+$/i, '')}-${n}.${o.ext}`;
     taken.add(name);
     try { files.push({ name, buf: await fsp.readFile(full) }); } catch { /* arquivo que sumiu do disco: segue sem ele */ }
   }

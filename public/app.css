@@ -1097,7 +1097,9 @@ kbd { font: 600 11.5px/1 'Instrument Sans', system-ui, sans-serif; padding: 3px 
 .dopt.wide { flex-direction: column; align-items: stretch; gap: 6px; padding: 7px 6px; }
 .dopt.set .dopt-name { color: var(--ink); }
 .dopt.set .dopt-name::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 6px; border-radius: 50%; background: var(--green); vertical-align: middle; }
-.dopt.off { opacity: .42; }
+.dopt.off { opacity: .42; cursor: pointer; }
+.dopt.off:hover { opacity: .6; }
+.dopt.off .dopt-name { cursor: pointer; }
 .dopt.off :is(button, select, input, textarea) { pointer-events: none; }
 .dopt-name { font-size: 12.5px; font-weight: 500; color: var(--soft); cursor: help; }
 .dswitch { flex: none; display: inline-flex; padding: 4px 0; border-radius: 999px; }

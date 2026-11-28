@@ -225,9 +225,9 @@ function renderDOpts() {
     const rows = caps.options.map((o) => {
       const off = dRuleOff(o, eff, mine, caps);
       const need = off ? caps.options.find((x) => x.key === off) : null;
-      const why = off ? `Não vale agora: depende de "${need ? dOptLabel(need) : off}"` : dOptHint(o);
+      const why = off ? `Depende de "${need ? dOptLabel(need) : off}". Clique para ajustar isso e liberar esta opção` : dOptHint(o);
       const wide = o.type === 'text' || o.type === 'multi' || o.type === 'images' || o.type === 'range';
-      return `<div class="dopt ${wide ? 'wide' : ''} ${off ? 'off' : ''} ${mine[o.key] !== undefined ? 'set' : ''}"><span class="dopt-name" ${tip(why)}>${esc(dOptLabel(o))}</span>${dOptControl(f, o, eff, mine, off)}</div>`;
+      return `<div class="dopt ${wide ? 'wide' : ''} ${off ? 'off' : ''} ${mine[o.key] !== undefined ? 'set' : ''}" data-key="${esc(f.key)}" data-opt="${esc(o.key)}"><span class="dopt-name" ${tip(why)}>${esc(dOptLabel(o))}</span>${dOptControl(f, o, eff, mine, off)}</div>`;
     }).join('');
     return `<section class="dgroup ${open ? 'open' : ''}">
       <button class="dgroup-head" data-act="d-opts-toggle" data-key="${esc(f.key)}" aria-expanded="${open}">${svg('chevR', 's14 chev')}<span class="dgroup-name">Opções · ${esc(f.name)}</span>${changed ? `<span class="dgroup-count num">${changed} ${changed > 1 ? 'alteradas' : 'alterada'}</span>` : ''}</button>
@@ -432,6 +432,62 @@ function dUseLibrary(ref, slot) {
   dRefresh();
 }
 
+/* ---------- imagens dentro do que cada modelo aceita ---------- */
+
+// Cada modelo aceita certos formatos e tamanhos de imagem (o Meshy só JPG e PNG; o Hunyuan Rapid até 4,5 MB).
+// Antes de gerar, a imagem que não cabe nas regras é convertida aqui mesmo, no navegador, em vez de o
+// modelo recusar o pedido.
+function dMergeRules(list) {
+  const all = list.filter(Boolean);
+  if (!all.length) return null;
+  const fm = all.filter((x) => x.formats).map((x) => x.formats);
+  const min = (k) => { const v = all.map((x) => x[k]).filter(Boolean); return v.length ? Math.min(...v) : 0; };
+  return { formats: fm.length ? fm.reduce((a, b) => a.filter((x) => b.includes(x))) : null, maxBytes: min('maxBytes'), maxSide: min('maxSide'), maxPixels: min('maxPixels'), minSide: Math.max(0, ...all.map((x) => x.minSide || 0)) };
+}
+// Devolve a imagem convertida (já enviada ao app), ou null quando a original serve
+async function dFitImage(ref, rules) {
+  const blob = await (await fetch(ref.url)).blob();
+  const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/bmp': 'bmp', 'image/gif': 'gif', 'image/avif': 'avif' }[blob.type] || (ref.url.split('.').pop() || '').toLowerCase().replace('jpeg', 'jpg');
+  const bmp = await createImageBitmap(blob);
+  const w = bmp.width; const h = bmp.height;
+  const wrong = !!(rules.formats && rules.formats.length && !rules.formats.includes(ext));
+  const heavy = !!(rules.maxBytes && blob.size > rules.maxBytes);
+  let scale = 1;
+  if (rules.maxSide && Math.max(w, h) > rules.maxSide) scale = Math.min(scale, rules.maxSide / Math.max(w, h));
+  if (rules.maxPixels && w * h >= rules.maxPixels) scale = Math.min(scale, Math.sqrt((rules.maxPixels * 0.96) / (w * h)));
+  if (rules.minSide && Math.min(w, h) * scale < rules.minSide) scale = rules.minSide / Math.min(w, h);
+  if (!wrong && !heavy && scale === 1) { bmp.close(); return null; }
+  const png = !rules.formats || !rules.formats.length || rules.formats.includes('png');
+  let out = null;
+  // PNG primeiro (mantém o fundo transparente); se ficar pesado, JPEG cada vez menor
+  for (const [type, q, k] of [...(png && !heavy ? [['image/png', 1, 1]] : []), ['image/jpeg', 0.92, 1], ['image/jpeg', 0.86, 0.8], ['image/jpeg', 0.8, 0.6]]) {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * scale * k)); c.height = Math.max(1, Math.round(h * scale * k));
+    const g = c.getContext('2d');
+    if (type === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); }
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(bmp, 0, 0, c.width, c.height);
+    out = await new Promise((res) => c.toBlob(res, type, q));
+    if (out && (!rules.maxBytes || out.size <= rules.maxBytes)) break;
+  }
+  bmp.close();
+  if (!out) return null;
+  return api('/api/refs', { method: 'POST', raw: out, headers: { 'Content-Type': out.type, 'X-Filename': encodeURIComponent(`objeto.${out.type === 'image/png' ? 'png' : 'jpg'}`) } });
+}
+async function dFitImages(fams) {
+  let n = 0;
+  const fit = async (ref, rules, put) => { if (!dReady(ref) || !rules) return; try { const fixed = await dFitImage(ref, rules); if (fixed) { put(fixed); n++; } } catch { /* não deu para converter: o servidor explica o motivo */ } };
+  if (S.d.mode === 'image') { const rules = dMergeRules(fams.map((f) => dPick(f)?.caps?.imageRules)); for (const [slot] of DSLOTS) await fit(S.d.images[slot], rules, (r) => { S.d.images[slot] = r; }); }
+  // imagens das opções (textura de referência, máscara)
+  for (const f of fams) {
+    for (const o of (dPick(f)?.caps?.options || []).filter((x) => x.rules)) {
+      const list = ((S.d.opts[f.key] || {})[o.key] || {}).refs || [];
+      for (let i = 0; i < list.length; i++) await fit(list[i], dMergeRules([o.rules]), (r) => { list[i] = r; });
+    }
+  }
+  return n;
+}
+
 /* ---------- gerar ---------- */
 
 async function dGenerate() {
@@ -444,6 +500,8 @@ async function dGenerate() {
   const skipped = S.d.families.length - fams.length;
   btn.classList.remove('sent'); void btn.offsetWidth; btn.classList.add('sent');
   try {
+    const fixed = await dFitImages(fams);
+    if (fixed) { renderDMedia(); renderDOpts(); saveD3(); toast(fixed > 1 ? `${fixed} imagens convertidas para o formato que os modelos aceitam` : 'Imagem convertida para o formato que os modelos aceitam'); }
     const b = await api('/api/3d/generate', { method: 'POST', body: dRequestBody(fams) });
     upsertBatch(b);
     $('#stream').scrollTo({ top: 0, behavior: 'smooth' });
@@ -722,5 +780,19 @@ function dOptInput(e, done) {
   if (done || kind === 'enum') renderDOpts();
   renderDGo();
 }
+// Opção apagada porque depende de outra: um clique liga o que ela precisa (ou tira o que a bloqueia)
+$('#dopts').addEventListener('click', (e) => {
+  const row = e.target.closest('.dopt.off');
+  if (!row) return;
+  const key = row.dataset.key;
+  const caps = dPick(S.dfam.get(key))?.caps;
+  const o = caps && caps.options.find((x) => x.key === row.dataset.opt);
+  if (!o) return;
+  const dep = (k) => caps.options.find((x) => x.key === k);
+  for (const n of o.needs || []) { const d = dep(n.key); if (!d) continue; if (n.value !== undefined) dSetOpt(key, d, d.values ? d.values.find((v) => String(v) === String(n.value)) : n.value); else if (d.type === 'bool') dSetOpt(key, d, true); }
+  for (const n of o.not || []) { const d = dep(n.key); if (!d) continue; if (n.value === undefined) dSetOpt(key, d, undefined); else if (d.values) dSetOpt(key, d, d.values.find((v) => String(v).toLowerCase() !== String(n.value).toLowerCase())); }
+  for (const k of o.conflicts || []) { const d = dep(k); if (d) dSetOpt(key, d, undefined); }
+  hideTip(); renderDOpts(); renderDGo(); saveD3();
+});
 $('#dopts').addEventListener('input', (e) => dOptInput(e, false));
 $('#dopts').addEventListener('change', (e) => dOptInput(e, true));

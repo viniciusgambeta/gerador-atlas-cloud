@@ -78,6 +78,8 @@ No topo do painel há quatro abas. Todas funcionam do mesmo jeito: escolha os mo
 - **Ver o resultado**: clique no modelo para abrir o visualizador. Arraste para girar, use a roda do mouse para aproximar e Shift (ou o botão direito) para arrastar. **Forma** mostra o modelo sem textura e **Malha** mostra as linhas dos polígonos. Ao lado ficam os números da malha e todos os arquivos para baixar.
 - **Formatos**: o visualizador abre arquivos GLB, que é o padrão de todos os modelos. Se você pedir só FBX, OBJ, STL ou USDZ, o arquivo é guardado para baixar e abrir em outro programa.
 - **A partir de uma imagem gerada**: na janela de uma imagem, o botão do cubo leva essa imagem para a aba 3D.
+- **Imagem no formato certo**: cada modelo aceita certos formatos e tamanhos de imagem (o Meshy só JPG e PNG; o Hunyuan 3D Rapid até 4,5 MB). O Gerador converte a imagem sozinho antes de enviar, em vez de o modelo recusar o pedido.
+- **Rigging e animação**: o Atlas Cloud não oferece para esses modelos. O que existe é a pose em A ou em T do Meshy e a malha de quadriláteros (Meshy e Tripo), que preparam o personagem para ser animado em outro programa.
 
 ### Na linha do tempo
 
