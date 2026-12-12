@@ -23,6 +23,7 @@ const { info: vidInfo, MIME_EXT: VIDEO_EXT } = require('./lib/vidinfo');
 const { info: audInfo, MIME_EXT: AUDIO_EXT, EXTS: AUDIO_EXTS } = require('./lib/audinfo');
 const audJoin = require('./lib/audjoin');
 const dmapper = require('./lib/dmapper');
+const labmapper = require('./lib/labmapper');
 const meshfile = require('./lib/meshfile');
 const amapper = require('./lib/amapper');
 const tools = require('./lib/tools');
@@ -36,12 +37,13 @@ const IMAGES = path.join(DATA, 'images');
 const VIDEOS = path.join(DATA, 'videos');
 const AUDIO = path.join(DATA, 'audio');
 const MODELS3D = path.join(DATA, 'models3d');
+const LAB = path.join(DATA, 'lab');
 const REFS = path.join(DATA, 'refs');
 const CACHE = path.join(DATA, 'cache');
 const START_PORT = Number(process.env.PORT) || 7777;
 const APP_ID = 'gerador-imgs';
 
-for (const d of [DATA, IMAGES, VIDEOS, AUDIO, MODELS3D, REFS, CACHE]) fs.mkdirSync(d, { recursive: true });
+for (const d of [DATA, IMAGES, VIDEOS, AUDIO, MODELS3D, LAB, REFS, CACHE]) fs.mkdirSync(d, { recursive: true });
 
 // Em segundo plano não há janela para mostrar mensagens: elas vão para data/gerador.log
 const BACKGROUND = !!process.env.GERADOR_BG;
@@ -156,6 +158,7 @@ let families = mapper.buildFamilies(catalog.models);
 let vfamilies = vmapper.buildFamilies(catalog.models);
 let afamilies = amapper.buildFamilies(catalog.models);
 let dfamilies = dmapper.buildFamilies(catalog.models);
+let lengines = labmapper.engines(catalog.models); // modelos do Lab (Nano Banana 3 e as funções de camadas)
 let catalogError = null;
 let catalogPromise = null;
 const schemaCache = readJSON(SCHEMAS_CACHE, {}); // url -> { at, schema }
@@ -166,7 +169,7 @@ function vfamilyByKey(key) { return vfamilies.find((f) => f.key === key); }
 function afamilyByKey(key) { return afamilies.find((f) => f.key === key); }
 function dfamilyByKey(key) { return dfamilies.find((f) => f.key === key); }
 // imagens, vídeos e áudios leem o schema de jeitos diferentes
-const analyze = (variant, schema) => (variant.tool ? tools.analyze(schema, variant.tool) : variant.d3 ? dmapper.analyze(schema) : variant.audio ? amapper.analyze(schema) : variant.video ? vmapper.analyze(schema, variant.kind) : mapper.analyzeSchema(schema));
+const analyze = (variant, schema) => (variant.lab ? labmapper.analyze(schema, variant.feature) : variant.tool ? tools.analyze(schema, variant.tool) : variant.d3 ? dmapper.analyze(schema) : variant.audio ? amapper.analyze(schema) : variant.video ? vmapper.analyze(schema, variant.kind) : mapper.analyzeSchema(schema));
 
 function ensureVideoDefaults() {
   if (!Array.isArray(config.enabledVideo) && vfamilies.length) { config.enabledVideo = vmapper.defaultEnabled(vfamilies); saveConfig(); }
@@ -186,6 +189,7 @@ async function refreshCatalog(force = false) {
         vfamilies = vmapper.buildFamilies(models);
         afamilies = amapper.buildFamilies(models);
         dfamilies = dmapper.buildFamilies(models);
+        lengines = labmapper.engines(models);
         writeJSON(MODELS_CACHE, catalog, 0);
         catalogError = null;
         if (!Array.isArray(config.enabled)) { config.enabled = mapper.defaultEnabled(families); saveConfig(); }
@@ -382,15 +386,17 @@ async function saveRef(buf, filenameHint, mimeHint) {
   // o áudio vem antes do vídeo: um .m4a tem o mesmo contêiner de um .mp4
   const aud = img ? null : audInfo(buf) || (hint.startsWith('audio/') || (!hint.startsWith('video/') && AUDIO_EXTS.has(nameExt)) ? { ext: AUDIO_EXT[hint] || nameExt || 'mp3', mime: hint.startsWith('audio/') ? hint : 'audio/mpeg' } : null);
   const vid = img || aud ? null : vidInfo(buf);
-  const meta = img || aud || vid;
-  if (!meta && !/^(image|video)\//.test(hint)) throw new Error('Arquivo não parece ser uma imagem, um vídeo nem um áudio.');
-  const kind = aud ? 'audio' : vid || (!img && hint.startsWith('video/')) ? 'video' : 'image';
+  // PDF: só o Lab usa, como documento de referência
+  const pdf = !img && buf.length > 4 && buf.toString('latin1', 0, 5) === '%PDF-' ? { ext: 'pdf', mime: 'application/pdf' } : null;
+  const meta = img || pdf || aud || vid;
+  if (!meta && !/^(image|video)\//.test(hint)) throw new Error('Arquivo não parece ser uma imagem, um vídeo, um áudio nem um PDF.');
+  const kind = pdf ? 'doc' : aud ? 'audio' : vid || (!img && hint.startsWith('video/')) ? 'video' : 'image';
   const ext = meta?.ext || MIME_EXT[hint] || VIDEO_EXT[hint] || nameExt || (kind === 'video' ? 'mp4' : 'png');
   const id = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
   const file = `${id}.${ext}`;
   const full = path.join(REFS, file);
   if (!fs.existsSync(full)) await fsp.writeFile(full, buf);
-  db.refs[id] = db.refs[id] || { file, mime: meta?.mime || hint || (kind === 'video' ? 'video/mp4' : 'image/png'), w: meta?.w || 0, h: meta?.h || 0, kind, duration: vid?.duration || 0, name: kind === 'audio' ? String(filenameHint || '').slice(0, 80) : undefined };
+  db.refs[id] = db.refs[id] || { file, mime: meta?.mime || hint || (kind === 'video' ? 'video/mp4' : 'image/png'), w: meta?.w || 0, h: meta?.h || 0, kind, duration: vid?.duration || 0, name: kind === 'audio' || kind === 'doc' ? String(filenameHint || '').slice(0, 80) : undefined };
   saveDb();
   return refView(id);
 }
@@ -506,6 +512,7 @@ async function runItem(batch, item) {
   if (batch.kind === 'video') return runVideoItem(batch, item);
   if (batch.kind === 'audio') return runAudioItem(batch, item);
   if (batch.kind === '3d') return run3dItem(batch, item);
+  if (batch.kind === 'lab') return runLabItem(batch, item);
   if (!config.apiKey) return fail(batch, item, 'Configure sua API key do Atlas Cloud.');
   Object.assign(item, { status: 'running', error: null, startedAt: Date.now(), finishedAt: null, outputs: [], predictionId: null, cost: null });
   emitBatch(batch);
@@ -997,6 +1004,302 @@ function new3dBatch(r, via) {
   return batch;
 }
 
+/* ---------- Lab (Nano Banana 3 e as funções de camadas) ---------- */
+
+const lengineById = (id) => lengines.find((e) => e.id === id);
+
+// Pedido do Lab já limpo: { feature, engine, prompt, inputs, objects, layers, opts }
+//   inputs: image (imagem principal), images (referências), mask, marked, clips (trechos de vídeo), docs (PDFs)
+function labRequest(b) {
+  const feature = labmapper.FEATURES.includes(b.feature) ? b.feature : 'create';
+  const inp = b.inputs && typeof b.inputs === 'object' ? b.inputs : {};
+  const img = (x) => { const r = x ? refOf(x) : null; return r && r.kind === 'image' ? r : null; };
+  const images = [];
+  for (const x of Array.isArray(inp.images) ? inp.images : []) { const r = img(x); if (r && images.length < 14) images.push(r); }
+  const web = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u.trim()) ? u.trim().slice(0, 600) : null);
+  const sec = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v) * 100) / 100 : 0);
+  const clips = [];
+  for (const c of Array.isArray(inp.clips) ? inp.clips : []) {
+    if (!c || clips.length >= 10) continue;
+    const ref = c.ref ? refOf(c.ref) : null;
+    const url = ref ? null : web(c.url);
+    if (!(ref && ref.kind === 'video') && !url) continue;
+    clips.push({ ...(ref ? { ref } : { url }), start: sec(c.start), ends: sec(c.ends), fps: Number(c.fps) > 0 ? Math.min(24, Number(c.fps)) : 1 });
+  }
+  const docs = [];
+  for (const d of Array.isArray(inp.docs) ? inp.docs : []) {
+    if (!d || docs.length >= 10) continue;
+    const ref = d.ref ? refOf(d.ref) : null;
+    const url = ref ? null : web(d.url);
+    if (ref && ref.kind === 'doc') docs.push({ ref }); else if (url) docs.push({ url });
+  }
+  const strings = (v, max, len) => (Array.isArray(v) ? v : []).map((s) => String(s || '').trim().slice(0, len)).filter(Boolean).slice(0, max);
+  const opts = {};
+  for (const [k, v] of Object.entries(b.opts && typeof b.opts === 'object' ? b.opts : {})) {
+    if (/^[\w-]{1,60}$/.test(k) && ['string', 'number', 'boolean'].includes(typeof v)) opts[k] = typeof v === 'string' ? v.slice(0, 300) : v;
+  }
+  return {
+    feature, engine: String(b.engine || ''), prompt: String(b.prompt || '').trim(),
+    inputs: { image: img(inp.image), images, mask: img(inp.mask), marked: img(inp.marked), clips, docs },
+    objects: strings(b.objects, 100, 200), layers: strings(b.layers, 12, 400), opts,
+  };
+}
+
+// Modelo que atende ao pedido: o escolhido, se for dessa função; senão o primeiro da função
+const labEngine = (r) => { const e = lengineById(r.engine); return e && e.feature === r.feature ? e : lengines.find((x) => x.feature === r.feature) || null; };
+
+// Só o que o modelo usa: uma imagem que sobrou de outra função não sobe nem entra na conta
+function labTrim(r, caps) {
+  const f = caps.fields || {};
+  const i = r.inputs || {};
+  return {
+    ...r,
+    inputs: {
+      image: f.image ? i.image || null : null,
+      images: f.reference_images ? i.images || [] : [],
+      mask: f.mask_image ? i.mask || null : null,
+      marked: f.marked_image ? i.marked || null : null,
+      clips: f.video_clips ? i.clips || [] : [],
+      docs: f.reference_documents ? i.docs || [] : [],
+    },
+    objects: f.objects ? r.objects || [] : [],
+    layers: f.layers ? r.layers || [] : [],
+  };
+}
+
+const labRefs = (r) => [r.inputs.image, ...r.inputs.images, r.inputs.mask, r.inputs.marked, ...r.inputs.clips.map((c) => c.ref), ...r.inputs.docs.map((d) => d.ref)].filter(Boolean);
+
+// url: ref -> endereço no Atlas
+function labInput(r, url) {
+  const i = r.inputs;
+  return {
+    prompt: r.prompt,
+    image: i.image ? url(i.image) : null,
+    images: i.images.map(url),
+    mask: i.mask ? url(i.mask) : null,
+    marked: i.marked ? url(i.marked) : null,
+    clips: i.clips.map((c) => ({ url: c.ref ? url(c.ref) : c.url, start: c.start, ends: c.ends, fps: c.fps })),
+    docs: i.docs.map((d) => (d.ref ? url(d.ref) : d.url)),
+    objects: r.objects, layers: r.layers, opts: r.opts,
+  };
+}
+
+async function labMeta(ref) {
+  const x = db.refs[ref.id];
+  if (!x) return null;
+  const st = await fsp.stat(path.join(REFS, x.file)).catch(() => null);
+  return { ext: path.extname(x.file).slice(1).toLowerCase(), bytes: st ? st.size : 0, w: x.w, h: x.h };
+}
+
+// As imagens cabem no que o modelo aceita? Devolve o motivo, ou null
+async function labMediaProblem(r, caps) {
+  const i = r.inputs;
+  const rules = caps.rules || {};
+  if (i.image) { const why = labmapper.imageProblem(rules.image, await labMeta(i.image)); if (why) return 'A imagem não serve: esse modelo ' + why + '.'; }
+  for (const [n, ref] of i.images.entries()) {
+    const why = labmapper.imageProblem(rules.reference_images, await labMeta(ref));
+    if (why) return (i.images.length > 1 ? 'A imagem ' + (n + 1) : 'A imagem') + ' não serve: esse modelo ' + why + '.';
+  }
+  if (i.mask) {
+    if (!i.images.length) return 'Para usar máscara, envie a imagem que vai ser editada.';
+    const why = labmapper.maskProblem(await labMeta(i.images[0]), await labMeta(i.mask));
+    if (why) return why;
+  }
+  if (i.marked && i.image) {
+    const a = await labMeta(i.image); const b = await labMeta(i.marked);
+    if (a && b && a.w && b.w && (a.w !== b.w || a.h !== b.h)) return 'A imagem marcada precisa ter o mesmo tamanho da original. Marque de novo.';
+  }
+  if (r.feature === 'upscale' && String(r.opts.resolution || '').toLowerCase() === '8k') {
+    for (const ref of i.images) { const m = await labMeta(ref); if (m && !labmapper.is2k(m)) return 'Para ampliar a 8k a imagem já precisa estar no nível 2k (mais de uns 2 megapixels). Amplie para 2k ou 4k primeiro e depois para 8k.'; }
+  }
+  return null;
+}
+
+// Quanto o pedido custaria com os ajustes atuais. Não gera nem cobra nada.
+async function estimateLab(r) {
+  await ensureCatalog();
+  const eng = labEngine(r);
+  if (!eng) return { price: null, exact: false, error: 'Essa função não está no catálogo do Atlas Cloud agora.' };
+  const caps = await capsFor(eng);
+  if (!caps.usable) return { engine: eng.id, price: null, exact: false, error: 'Não consegui ler as opções desse modelo.' };
+  const t = labTrim(r, caps);
+  const f = caps.fields;
+  // para cotar, o que ainda falta vira um valor de mentira: o preço não depende do arquivo nem do texto
+  const fake = { id: '' };
+  if (f.image && !t.inputs.image) t.inputs.image = fake;
+  if (f.reference_images && !t.inputs.images.length && (f.reference_images.required || (t.feature === 'refs' && !t.inputs.clips.length && !t.inputs.docs.length))) t.inputs.images = [fake];
+  if (t.feature === 'cutout' && !t.objects.length && !t.inputs.marked && !t.prompt) t.objects = ['objeto'];
+  if (!t.prompt && f.prompt && f.prompt.required) t.prompt = 'image';
+  const built = labmapper.buildBody(eng.id, caps, labInput(t, (ref) => freshUrl(ref) || PLACEHOLDER));
+  const n = built.body ? labmapper.expectedOutputs(caps, built.body) : 1;
+  const table = eng.price != null ? eng.price * n : null;
+  if (built.error) return { engine: eng.id, price: table, exact: false, source: 'table', outputs: n };
+  const quote = await quoteFor(built.body, table);
+  const items = [{ engine: eng.id, price: quote.price, exact: quote.exact, source: quote.source, outputs: n }];
+  withPending(items, labRefs(t).filter((x) => x.id));
+  return { ...items[0], pending: !!items.pending };
+}
+
+async function runLabItem(batch, item) {
+  if (!config.apiKey) return fail(batch, item, 'Configure sua API key do Atlas Cloud.');
+  Object.assign(item, { status: 'running', error: null, startedAt: Date.now(), finishedAt: null, outputs: [], canvas: undefined, predictionId: null, cost: null, note: undefined });
+  emitBatch(batch);
+  try {
+    await ensureCatalog();
+    const eng = lengineById(item.family);
+    if (!eng) throw new Error('Esse modelo não está mais disponível no Atlas Cloud.');
+    const caps = await capsFor(eng);
+    if (!caps.usable) throw new Error('Não consegui ler as opções desse modelo no Atlas Cloud. Tente de novo em instantes.');
+    const r = labTrim({ feature: batch.feature, prompt: batch.prompt, inputs: batch.inputs, objects: batch.objects, layers: batch.layers, opts: batch.opts || {} }, caps);
+    const why = await labMediaProblem(r, caps);
+    if (why) throw new Error(why);
+    const ids = [...new Set(labRefs(r).map((x) => x.id))];
+    const urls = new Map(await Promise.all(ids.map(async (id) => [id, await remoteRef(id)])));
+    const { body, error } = labmapper.buildBody(eng.id, caps, labInput(r, (ref) => urls.get(ref.id)));
+    if (error) throw new Error(error);
+    item.variantId = eng.id;
+    item.params = {};
+    for (const [k, v] of Object.entries(body)) {
+      if (k === 'model' || k === 'prompt' || (typeof v === 'string' && /^(https?:|data:)/.test(v))) continue;
+      if (Array.isArray(v)) { if (v.every((x) => typeof x === 'string' && !/^(https?:|data:)/.test(x))) item.params[k] = v.join(' · ').slice(0, 300); } else if (typeof v !== 'object') item.params[k] = v;
+    }
+    item.expected = labmapper.expectedOutputs(caps, body);
+    const quote = await quoteFor(body, eng.price != null ? eng.price * item.expected : null);
+    item.unitPrice = quote.price;
+    item.quoteExact = quote.exact;
+    item.quoteSource = quote.source;
+    const d = await limit(() => atlas.submit(config.apiKey, body));
+    item.predictionId = d.id;
+    emitBatch(batch);
+    await pollUntilDone(batch, item, d);
+  } catch (e) {
+    fail(batch, item, e.message);
+  }
+}
+
+// SVG: largura e altura (do próprio atributo, ou do viewBox)
+function svgSize(text) {
+  const tag = (text.match(/<svg\b[^>]*>/i) || [''])[0];
+  const attr = (name) => { const m = tag.match(new RegExp('\\s' + name + '\\s*=\\s*["\']([^"\']+)["\']', 'i')); return m ? m[1] : ''; };
+  const px = (v) => (/^[\d.]+(px)?$/.test(v) ? Math.round(parseFloat(v)) : 0);
+  const vb = attr('viewBox').split(/[\s,]+/).map(Number);
+  return { w: px(attr('width')) || (vb.length === 4 ? Math.round(vb[2]) : 0) || 0, h: px(attr('height')) || (vb.length === 4 ? Math.round(vb[3]) : 0) || 0 };
+}
+
+// As camadas de um SVG apontam para imagens que ficam no Atlas e somem depois de um tempo: traz todas para
+// dentro do arquivo, para ele continuar abrindo sozinho em qualquer editor.
+async function inlineSvgImages(text) {
+  const found = [...new Set([...text.matchAll(/(?:xlink:href|href)\s*=\s*["'](https?:\/\/[^"']+)["']/gi)].map((m) => m[1]))].slice(0, 40);
+  for (const url of found) {
+    try {
+      const { buf, mime } = await download(url.replace(/&amp;/g, '&'), 120000);
+      const meta = imgInfo(buf);
+      const type = meta ? meta.mime : (mime || '').split(';')[0];
+      if (!/^image\//.test(type) || buf.length > 60 * 1024 * 1024) continue;
+      text = text.split(url).join('data:' + type + ';base64,' + buf.toString('base64'));
+    } catch { /* fica o endereço original */ }
+  }
+  return text;
+}
+
+async function finishLab(batch, item, d) {
+  const srcs = atlas.outputsOf(d);
+  if (!srcs.length) return fail(batch, item, 'O modelo terminou mas não devolveu nenhuma imagem.');
+  const day = dayKey(batch.createdAt);
+  const dir = path.join(LAB, day);
+  await fsp.mkdir(dir, { recursive: true });
+  const told = Array.isArray(d.layers) ? d.layers : []; // Seedream: uma ficha por saída, na mesma ordem
+  const outputs = [];
+  for (const [i, src] of srcs.entries()) {
+    try {
+      let { buf, mime } = await download(src, 15 * 60e3);
+      const head = buf.toString('utf8', 0, Math.min(buf.length, 600)).replace(/^\uFEFF/, '').trimStart();
+      const svg = /^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg\b/i.test(head) || /svg\+xml/i.test(mime || '');
+      let meta = {};
+      if (svg) {
+        const text = await inlineSvgImages(buf.toString('utf8'));
+        buf = Buffer.from(text, 'utf8');
+        meta = { ext: 'svg', ...svgSize(text) };
+      } else meta = imgInfo(buf) || {};
+      const ext = meta.ext || MIME_EXT[(mime || '').split(';')[0]] || 'png';
+      const file = item.id + '_' + i + '.' + ext;
+      await fsp.writeFile(path.join(dir, file), buf);
+      const o = { url: '/media/lab/' + day + '/' + file, w: meta.w || 0, h: meta.h || 0, ext, bytes: buf.length, remote: src.startsWith('data:') ? null : src, n: i };
+      const t = told[i];
+      if (t && typeof t === 'object') {
+        const box = t.bounding_box && Array.isArray(t.bounding_box.absolute) ? t.bounding_box.absolute.map(Number) : null;
+        if (box && box.length === 4 && box.every(Number.isFinite)) o.box = box;
+        if (Number.isFinite(Number(t.z_index))) o.z = Number(t.z_index);
+        if (t.name) o.name = String(t.name).slice(0, 120);
+        if (t.description) o.desc = String(t.description).slice(0, 500);
+        if (t.text_recognition && typeof t.text_recognition.text === 'string') o.text = t.text_recognition.text.slice(0, 2000);
+      }
+      outputs.push(o);
+    } catch { /* segue com as outras saídas */ }
+  }
+  if (!outputs.length) return fail(batch, item, 'Não consegui baixar o resultado.');
+  labLabel(batch, item, outputs);
+  const settled = applyCost(item, d, item.unitPrice);
+  if (!settled && item.quoteExact) item.costEstimated = false;
+  if (Array.isArray(d.has_nsfw_contents) && d.has_nsfw_contents.some(Boolean)) item.note = 'O modelo marcou conteúdo sensível.';
+  if (outputs.length < srcs.length) item.note = [item.note, 'Não consegui baixar ' + (srcs.length - outputs.length) + ' dos ' + srcs.length + ' arquivos.'].filter(Boolean).join(' ');
+  item.outputs = outputs;
+  item.status = 'done';
+  item.finishedAt = Date.now();
+  emitBatch(batch);
+  scheduleBalance();
+  if (!settled) settleCost(batch, item);
+}
+
+// Dá papel e nome a cada saída, conforme a função: fundo e camadas, SVG e prévia, recortes, mapa
+const LAB_MAPS = { instance_segmentation: 'Mapa de objetos', metric_depth: 'Mapa de profundidade', surface_normals: 'Mapa de normais' };
+function labLabel(batch, item, outputs) {
+  const feature = batch.feature;
+  if (feature === 'layers') {
+    const names = batch.layers || [];
+    for (const o of outputs) {
+      o.role = o.n === 0 ? 'background' : 'layer';
+      if (!o.name) o.name = names[o.n] || (o.n === 0 ? 'Fundo' : 'Camada ' + o.n);
+    }
+    const base = outputs.find((o) => o.role === 'background') || outputs[0];
+    item.canvas = { w: base.w, h: base.h };
+  } else if (feature === 'svg') {
+    for (const o of outputs) { o.role = o.ext === 'svg' ? 'svg' : 'preview'; o.name = o.ext === 'svg' ? 'SVG em camadas' : 'Prévia em PNG'; }
+    // o SVG vem primeiro: é ele que o visualizador abre
+    outputs.sort((a, b) => (a.role === 'svg' ? 0 : 1) - (b.role === 'svg' ? 0 : 1));
+  } else if (feature === 'cutout') {
+    const names = batch.objects || [];
+    for (const o of outputs) { o.role = 'cutout'; o.name = names[o.n] || (outputs.length > 1 ? 'Recorte ' + (o.n + 1) : 'Recorte'); }
+  } else if (feature === 'maps') {
+    const task = (batch.opts && batch.opts.task) || 'instance_segmentation';
+    for (const o of outputs) { o.role = 'map'; o.name = LAB_MAPS[task] || 'Mapa'; o.task = task; }
+  } else {
+    for (const o of outputs) o.role = 'image';
+  }
+}
+
+function newLabBatch(r) {
+  const eng = labEngine(r);
+  const batch = {
+    id: uid('b'),
+    kind: 'lab',
+    createdAt: Date.now(),
+    feature: r.feature,
+    prompt: r.prompt,
+    inputs: r.inputs,
+    objects: r.objects,
+    layers: r.layers,
+    opts: r.opts,
+    families: [eng.id],
+    count: 1,
+    items: [{ id: uid('i'), family: eng.id, familyName: eng.name, avatar: eng.avatar, status: 'queued', outputs: [], unitPrice: null }],
+  };
+  db.batches.push(batch);
+  emitBatch(batch);
+  runItem(batch, batch.items[0]);
+  return batch;
+}
+
 /* ---------- áudio ---------- */
 
 // Pedido de áudio já limpo. modos: speech (fala), music, sfx (efeitos) e stt (transcrição)
@@ -1373,10 +1676,11 @@ async function pollUntilDone(batch, item, first, retry) {
   const video = batch.kind === 'video';
   const audio = batch.kind === 'audio';
   const d3 = batch.kind === '3d';
-  const maxMin = video || d3 ? 45 : audio ? 20 : 15; // vídeo e 3D demoram bem mais que imagem
+  const lab = batch.kind === 'lab';
+  const maxMin = video || d3 ? 45 : audio ? 20 : lab ? 30 : 15; // vídeo e 3D demoram bem mais que imagem; no Lab, 4k e 8k também
   for (let i = 0; ; i++) {
     const status = String(d.status || '').toLowerCase();
-    if (status === 'completed' || status === 'succeeded') return video ? finishVideo(batch, item, d) : audio ? finishAudio(batch, item, d) : d3 ? finish3d(batch, item, d) : finish(batch, item, d);
+    if (status === 'completed' || status === 'succeeded') return video ? finishVideo(batch, item, d) : audio ? finishAudio(batch, item, d) : d3 ? finish3d(batch, item, d) : lab ? finishLab(batch, item, d) : finish(batch, item, d);
     if (atlas.TERMINAL_FAIL.has(status)) {
       const msg = atlas.errorText(d.error);
       if (retry && retry(msg)) return;
@@ -1563,7 +1867,7 @@ async function removeOutputs(item) {
 // Caminho no disco de uma saída salva pelo app (null se ela só existe no Atlas)
 function localOutputPath(url) {
   url = String(url).split(/[?#]/)[0];
-  for (const [prefix, base] of [['/media/images/', IMAGES], ['/media/videos/', VIDEOS], ['/media/audio/', AUDIO], ['/media/models3d/', MODELS3D]]) {
+  for (const [prefix, base] of [['/media/images/', IMAGES], ['/media/videos/', VIDEOS], ['/media/audio/', AUDIO], ['/media/models3d/', MODELS3D], ['/media/lab/', LAB]]) {
     if (!url.startsWith(prefix)) continue;
     const full = path.normalize(path.join(base, url.slice(prefix.length)));
     return full.startsWith(base) ? full : null;
@@ -1753,6 +2057,37 @@ route('GET', '/api/audio/models', async (req, res, url) => {
   send(res, 200, { families: afamilies.map(afamilyView), enabled: config.enabledAudio || [], at: catalog.at, error: catalogError });
 });
 
+// Lab: modelos, previsão de custo e geração
+route('GET', '/api/lab/models', async (req, res) => {
+  await ensureCatalog();
+  if (!lengines.length) return send(res, 200, { engines: [], error: catalogError || 'O catálogo do Atlas Cloud ainda não tem esses modelos.' });
+  await Promise.race([Promise.allSettled(lengines.map((e) => capsFor(e))), sleep(12000)]);
+  send(res, 200, { engines: lengines.map((e) => ({ id: e.id, feature: e.feature, group: e.group, suite: e.suite, name: e.name, provider: e.provider, avatar: e.avatar, about: e.about, price: e.price, caps: labmapper.publicCaps(capsById[e.id]) })), at: catalog.at, error: catalogError });
+});
+
+route('POST', '/api/lab/estimate', async (req, res) => {
+  const e = await estimateLab(labRequest(await readJsonBody(req)));
+  // mesmo formato das outras abas: uma linha por modelo
+  send(res, 200, { items: e.engine ? [{ key: e.engine, price: e.price, exact: e.exact, source: e.source, outputs: e.outputs }] : [], pending: !!e.pending, error: e.error });
+});
+
+route('POST', '/api/lab/generate', async (req, res) => {
+  const r = labRequest(await readJsonBody(req));
+  if (!config.apiKey) return send(res, 400, { error: 'Configure sua API key do Atlas Cloud.' });
+  await ensureCatalog();
+  const eng = labEngine(r);
+  if (!eng) return send(res, 400, { error: 'Essa função não está no catálogo do Atlas Cloud agora.' });
+  const caps = await capsFor(eng);
+  if (!caps.usable) return send(res, 400, { error: 'Não consegui ler as opções desse modelo no Atlas Cloud. Tente de novo em instantes.' });
+  // confere o pedido antes de criar a geração, para o aviso aparecer na hora
+  const t = labTrim(r, caps);
+  const built = labmapper.buildBody(eng.id, caps, labInput(t, () => PLACEHOLDER));
+  if (built.error) return send(res, 400, { error: built.error });
+  const why = await labMediaProblem(t, caps);
+  if (why) return send(res, 400, { error: why });
+  send(res, 200, newLabBatch({ ...t, engine: eng.id }));
+});
+
 route('GET', '/api/3d/models', async (req, res, url) => {
   await ensureCatalog();
   ensureVideoDefaults();
@@ -1783,12 +2118,18 @@ route('POST', '/api/3d/estimate', async (req, res) => {
 // Todos os arquivos de um modelo 3D num .zip só (o GLB, os outros formatos e as miniaturas)
 route('GET', '/api/items/([\\w-]+)/pack', async (req, res, url, m) => {
   const { batch, item } = findItem(m[1]);
-  if (!item || batch.kind !== '3d' || item.status !== 'done') { res.writeHead(404); return res.end(); }
+  if (!item || !['3d', 'lab'].includes(batch.kind) || item.status !== 'done') { res.writeHead(404); return res.end(); }
   const files = [];
   const taken = new Set();
-  for (const o of item.outputs) {
+  for (const [n, o] of item.outputs.entries()) {
     const full = localOutputPath(o.url);
     if (!full) continue;
+    if (batch.kind === 'lab') {
+      // camadas numeradas na ordem de empilhar: 00-fundo, 01-..., para abrir direto num editor
+      const slug = String(o.name || o.role || 'imagem').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 40) || 'imagem';
+      try { files.push({ name: `${String(n).padStart(2, '0')}-${slug}.${o.ext || 'png'}`, buf: await fsp.readFile(full) }); } catch { /* arquivo que sumiu do disco */ }
+      continue;
+    }
     const base = o.kind === 'image' ? 'miniatura' : o.kind === 'video' ? 'video' : o.kind === 'file' ? 'pacote' : /antes do remesh/i.test(o.label || '') ? 'modelo-antes-do-remesh' : /geometria/i.test(o.label || '') ? 'modelo-so-geometria' : 'modelo';
     let name = o.name || `${base}.${o.ext}`;
     for (let n = 2; taken.has(name); n++) name = `${(o.name || base).replace(/\.[a-z0-9]+$/i, '')}-${n}.${o.ext}`;
@@ -1796,8 +2137,13 @@ route('GET', '/api/items/([\\w-]+)/pack', async (req, res, url, m) => {
     try { files.push({ name, buf: await fsp.readFile(full) }); } catch { /* arquivo que sumiu do disco: segue sem ele */ }
   }
   if (!files.length) { res.writeHead(404); return res.end(); }
+  if (batch.kind === 'lab') {
+    // junto vai um JSON com a posição de cada camada, para remontar em outro programa
+    const info = { funcao: batch.feature, modelo: item.variantId || item.family, largura: item.canvas?.w || 0, altura: item.canvas?.h || 0, arquivos: item.outputs.map((o, n) => ({ arquivo: files[n]?.name, papel: o.role, nome: o.name || '', descricao: o.desc || '', largura: o.w, altura: o.h, ...(o.box ? { caixa: o.box } : {}), ...(o.text ? { texto: o.text } : {}) })) };
+    files.push({ name: 'camadas.json', buf: Buffer.from(JSON.stringify(info, null, 2)) });
+  }
   const zip = meshfile.zipWrite(files);
-  res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Content-Disposition': `attachment; filename="modelo-3d-${item.id.slice(-6)}.zip"`, 'Cache-Control': 'no-store' });
+  res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Content-Disposition': `attachment; filename="${batch.kind === 'lab' ? `lab-${batch.feature}` : 'modelo-3d'}-${item.id.slice(-6)}.zip"`, 'Cache-Control': 'no-store' });
   res.end(zip);
 });
 
@@ -2057,6 +2403,7 @@ route('POST', '/api/batches/([\\w-]+)/redo', async (req, res, url, m) => {
   if (src.tool) return send(res, 200, await newToolBatch(src.tool, keys[0], src.toolRefs || {}));
   if (src.kind === 'audio') return send(res, 200, newAudioBatch(audioRequest({ ...src, families: keys })));
   if (src.kind === '3d') return send(res, 200, new3dBatch(d3Request({ ...src, images: src.inputs.images, families: keys })));
+  if (src.kind === 'lab') return send(res, 200, newLabBatch(labRequest({ ...src, engine: keys[0] })));
   if (src.kind === 'video') {
     return send(res, 200, newVideoBatch({ prompt: src.prompt, mode: src.mode, inputs: videoInputs(src.mode, src.inputs), familyKeys: keys, ratio: src.ratio, res: src.res, duration: src.duration, audio: src.audio }));
   }
@@ -2080,6 +2427,7 @@ route('POST', '/api/items/([\\w-]+)/variation', async (req, res, url, m) => {
   if (batch.tool) return send(res, 200, await newToolBatch(batch.tool, item.family, batch.toolRefs || {}));
   if (batch.kind === 'audio') return send(res, 200, newAudioBatch(audioRequest({ ...batch, families: [item.family] })));
   if (batch.kind === '3d') return send(res, 200, new3dBatch(d3Request({ ...batch, images: batch.inputs.images, families: [item.family] })));
+  if (batch.kind === 'lab') return send(res, 200, newLabBatch(labRequest({ ...batch, engine: item.family })));
   if (batch.kind === 'video') {
     return send(res, 200, newVideoBatch({ prompt: batch.prompt, mode: batch.mode, inputs: videoInputs(batch.mode, batch.inputs), familyKeys: [item.family], ratio: batch.ratio, res: batch.res, duration: batch.duration, audio: batch.audio }));
   }
@@ -2172,12 +2520,12 @@ route('DELETE', '/api/batches/([\\w-]+)', async (req, res, url, m) => {
 route('DELETE', '/api/days/(\\d{4}-\\d{2}-\\d{2})', async (req, res, url, m) => {
   const day = m[1];
   // cada aba apaga só o que é dela: imagens, vídeos ou áudios
-  const kind = ['video', 'audio', '3d'].includes(url.searchParams.get('kind')) ? url.searchParams.get('kind') : 'image';
+  const kind = ['video', 'audio', '3d', 'lab'].includes(url.searchParams.get('kind')) ? url.searchParams.get('kind') : 'image';
   const mine = (b) => dayKey(b.createdAt) === day && (b.kind || 'image') === kind;
   const gone = db.batches.filter(mine);
   for (const b of gone) for (const it of b.items) await removeOutputs(it);
   db.batches = db.batches.filter((b) => !mine(b));
-  await fsp.rm(path.join(kind === 'video' ? VIDEOS : kind === 'audio' ? AUDIO : kind === '3d' ? MODELS3D : IMAGES, day), { recursive: true, force: true }).catch(() => {});
+  await fsp.rm(path.join(kind === 'video' ? VIDEOS : kind === 'audio' ? AUDIO : kind === '3d' ? MODELS3D : kind === 'lab' ? LAB : IMAGES, day), { recursive: true, force: true }).catch(() => {});
   saveDb();
   for (const b of gone) emit('batch-removed', { id: b.id });
   send(res, 200, { ok: true, removed: gone.length });
@@ -2210,7 +2558,7 @@ function ownMedia(src) {
   let p = m ? m[2] : src;
   if (!p.startsWith('/media/')) return null;
   try { p = decodeURIComponent(p.split(/[?#]/)[0]); } catch { return null; }
-  for (const [prefix, base] of [['/media/images/', IMAGES], ['/media/videos/', VIDEOS], ['/media/audio/', AUDIO], ['/media/models3d/', MODELS3D], ['/media/refs/', REFS]]) {
+  for (const [prefix, base] of [['/media/images/', IMAGES], ['/media/videos/', VIDEOS], ['/media/audio/', AUDIO], ['/media/models3d/', MODELS3D], ['/media/lab/', LAB], ['/media/refs/', REFS]]) {
     if (!p.startsWith(prefix)) continue;
     const full = path.normalize(path.join(base, p.slice(prefix.length)));
     return full.startsWith(base) ? full : null;
@@ -2324,6 +2672,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/media/videos/')) return serveFile(req, res, VIDEOS, p.slice('/media/videos/'.length), 'public, max-age=31536000, immutable');
     if (p.startsWith('/media/audio/')) return serveFile(req, res, AUDIO, p.slice('/media/audio/'.length), 'public, max-age=31536000, immutable');
     if (p.startsWith('/media/models3d/')) return serveFile(req, res, MODELS3D, p.slice('/media/models3d/'.length), 'public, max-age=31536000, immutable');
+    if (p.startsWith('/media/lab/')) return serveFile(req, res, LAB, p.slice('/media/lab/'.length), 'public, max-age=31536000, immutable');
     if (p.startsWith('/media/refs/')) return serveFile(req, res, REFS, p.slice('/media/refs/'.length), 'public, max-age=31536000, immutable');
     if (p === '/' || p === '/index.html') return serveFile(req, res, PUBLIC, 'index.html');
     return serveFile(req, res, PUBLIC, p.slice(1));

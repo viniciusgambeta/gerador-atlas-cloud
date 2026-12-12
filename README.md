@@ -1,6 +1,6 @@
 # Gerador
 
-Estúdio que roda no seu computador para criar **imagens, vídeos, áudios e modelos 3D** com os modelos do [Atlas Cloud](https://www.atlascloud.ai). Você escolhe os modelos, escreve o que quer e compara os resultados lado a lado, numa linha do tempo.
+Estúdio que roda no seu computador para criar **imagens, vídeos, áudios e modelos 3D** com os modelos do [Atlas Cloud](https://www.atlascloud.ai), com um **Lab** para testar a fundo as funções novas do Nano Banana 3 (camadas, SVG editável, recortes, mapas). Você escolhe os modelos, escreve o que quer e compara os resultados lado a lado, numa linha do tempo.
 
 Ele também funciona como **servidor MCP**: o Claude e o ChatGPT instalados no seu computador conseguem gerar pelo Gerador, a seu pedido.
 
@@ -27,7 +27,7 @@ No Windows o Gerador roda em segundo plano: a janela preta aparece por um instan
 
 ## Usar
 
-No topo do painel há quatro abas. Todas funcionam do mesmo jeito: escolha os modelos, escreva o pedido e aperte **Gerar** (`Ctrl + Enter`).
+No topo do painel há cinco abas. As quatro primeiras funcionam do mesmo jeito: escolha os modelos, escreva o pedido e aperte **Gerar** (`Ctrl + Enter`).
 
 ### Imagens
 
@@ -80,6 +80,30 @@ No topo do painel há quatro abas. Todas funcionam do mesmo jeito: escolha os mo
 - **A partir de uma imagem gerada**: na janela de uma imagem, o botão do cubo leva essa imagem para a aba 3D.
 - **Imagem no formato certo**: cada modelo aceita certos formatos e tamanhos de imagem (o Meshy só JPG e PNG; o Hunyuan 3D Rapid até 4,5 MB). O Gerador converte a imagem sozinho antes de enviar, em vez de o modelo recusar o pedido.
 - **Rigging e animação**: o Atlas Cloud não oferece para esses modelos. O que existe é a pose em A ou em T do Meshy e a malha de quadriláteros (Meshy e Tripo), que preparam o personagem para ser animado em outro programa.
+
+### Lab
+
+Bancada de testes do **Nano Banana 3**, o modelo de imagem do Google que entende a imagem em partes. Em vez de escolher modelos, aqui você escolhe uma **função**; cada uma traz um texto explicando o que faz, como usar e dicas, e o botão **Guia** abre a explicação completa (o modelo, as funções, as opções e como o custo é calculado).
+
+| Função | O que faz | O que você envia |
+|---|---|---|
+| **Camadas** | separa uma imagem pronta em fundo reconstruído + elementos em PNG transparente | a imagem; se quiser, a descrição de 3 a 6 camadas, do fundo para a frente |
+| **SVG** | cria uma arte em SVG com camadas e texto editável, mais uma prévia em PNG | o prompt; imagens de referência são opcionais |
+| **Recortar** | isola objetos, cada um num PNG transparente | a imagem e o que recortar: lista de objetos, marcação na imagem ou descrição |
+| **Mapas** | devolve um mapa alinhado com a imagem: objetos por cor, profundidade ou normais | a imagem e o tipo de mapa |
+| **Criar** | texto para imagem com tudo do modelo: até 8k, de 8:1 a 1:8, fundo transparente, busca na web | o prompt |
+| **Editar** | edita só o que você apontar: pelo prompt, rabiscando ou pintando uma máscara | até 14 imagens (a primeira é a editada) e o prompt |
+| **Misturar** | gera a partir de imagens, trechos de vídeo (arquivo ou YouTube) e PDFs ao mesmo tempo | pelo menos uma referência e o prompt |
+| **Ampliar** | aumenta a resolução para 2k, 4k ou 8k | até 14 imagens |
+
+- **Camadas em dois modelos**: além do Nano Banana 3 (3 a 6 camadas do tamanho da imagem), a função roda no **Seedream** (5.5, 5.0 Pro e 5.0 Flash), que corta em quantos pedaços precisar e entrega cada um recortado, com nome, posição e, se você ligar, o texto lido. Dá para refazer o mesmo pedido no outro modelo pelo botão de refazer com outro.
+- **Visualizador de camadas**: clique numa parte da imagem para escolher a camada, arraste para mover, ligue e desligue cada uma, veja a pilha afastada em 3D e compare com a original. **Tudo (.zip)** baixa as camadas numeradas na ordem de empilhar, com um `camadas.json` das posições; **Montagem** baixa um PNG do que está na tela.
+- **Visualizador de SVG**: reescreva os textos e troque as cores sem gerar de novo, esconda camadas e baixe o SVG alterado ou um PNG. O arquivo passa por uma limpeza antes de aparecer (scripts e links externos são removidos).
+- **Mapas**: compare com a original por uma divisória, sobreponha com transparência ou veja só o mapa. No mapa de objetos, clique numa cor para tirar a máscara daquele objeto; **Editar só isto** leva a foto e a máscara para a função Editar.
+- **Pincel**: em Editar, **Pintar máscara** trava tudo o que ficar sem tinta e **Rabiscar** desenha por cima da imagem para mostrar onde mudar. Em Recortar, **Marcar na imagem** aponta o alvo. O Gerador entrega a máscara no tamanho e no formato que o modelo exige.
+- **Opções**: resolução, raciocínio, busca na web e por imagens, fundo e leitura das entradas aparecem conforme a função. Passe o mouse no nome de cada opção para ver o que ela faz. O que você não mexer fica no padrão do modelo.
+- **Custo**: o Nano Banana 3 é cobrado pelo uso. O botão mostra a previsão do Atlas Cloud para aquele pedido, e o valor cobrado aparece no resultado depois. Cada camada, cada recorte e cada imagem ampliada conta como uma imagem; 8k custa cerca de dez vezes o 1k, e cada trecho de vídeo soma bastante.
+- **A partir de uma imagem gerada**: na janela de uma imagem, o botão do frasco leva essa imagem para o Lab.
 
 ### Na linha do tempo
 
@@ -186,8 +210,8 @@ claude mcp add --scope user gerador -- node "CAMINHO\mcp.js"
 
 Tudo fica na pasta `data/`, dentro da pasta do Gerador:
 
-- `data/images/`, `data/videos/`, `data/audio/` e `data/models3d/`: o que foi gerado, separado por dia
-- `data/refs/`: imagens, vídeos e áudios que você enviou como entrada
+- `data/images/`, `data/videos/`, `data/audio/`, `data/models3d/` e `data/lab/`: o que foi gerado, separado por dia
+- `data/refs/`: imagens, vídeos, áudios e PDFs que você enviou como entrada
 - `data/config.json`: sua API key e suas escolhas
 - `data/db.json`: o histórico da linha do tempo
 - `data/gerador.log`: mensagens do app quando ele roda em segundo plano
@@ -205,11 +229,12 @@ O Gerador é um servidor Node.js sem dependências e uma página em JavaScript p
 | `server.js` | o servidor: rotas, fila de gerações, arquivos |
 | `lib/atlas.js` | as chamadas à API do Atlas Cloud |
 | `lib/mapper.js`, `lib/vmapper.js`, `lib/amapper.js`, `lib/dmapper.js` | leem o schema de cada modelo de imagem, vídeo, áudio e 3D e montam o pedido |
+| `lib/labmapper.js` | as funções do Lab: quais modelos têm cada uma, o que cada schema pede e o pedido de cada função |
 | `lib/meshfile.js`, `lib/audjoin.js` | reconhecem os arquivos 3D (e abrem os que vêm em .zip) e juntam os áudios de uma fala longa |
 | `lib/tools.js` | ferramentas de um clique: aumentar resolução, tirar fundo, vídeo falante |
 | `lib/mcp.js`, `lib/agent.js`, `mcp.js` | o servidor MCP, as ferramentas dos assistentes e a ponte por linha de comando |
 | `conectar-agentes.js` | registra o Gerador nos assistentes instalados |
-| `public/` | a tela: `app.js` (imagens e base), `video.js`, `audio.js`, `tresd.js` (aba 3D), `viewer3d.js` (visualizador de GLB em WebGL), `app.css` |
+| `public/` | a tela: `app.js` (imagens e base), `video.js`, `audio.js`, `tresd.js` (aba 3D), `viewer3d.js` (visualizador de GLB em WebGL), `lab.js` (painel do Lab), `labview.js` (visualizadores de camadas, SVG, recortes e mapas, e o pincel), `app.css` |
 
 Para rodar em outra porta: `PORT=8080 node server.js`.
 

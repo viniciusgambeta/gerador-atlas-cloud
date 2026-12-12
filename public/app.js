@@ -188,7 +188,7 @@ const STORE_KEY = 'gerador.composer.v1';
 const TAB_KEY = 'gerador.tab';
 
 const S = {
-  tab: 'image', // aba aberta: 'image', 'video', 'audio' ou '3d'
+  tab: 'image', // aba aberta: 'image', 'video', 'audio', '3d' ou 'lab'
   config: { hasKey: false, enabled: [], enabledVideo: [], enabledAudio: [], enabled3d: [], dataDir: '' },
   // aba de áudio (a lógica dela fica em audio.js)
   afamilies: [],
@@ -228,7 +228,8 @@ function loadComposer() {
   loadVideo();
   loadAudio();
   loadD3();
-  try { const t = localStorage.getItem(TAB_KEY); if (t === 'video' || t === 'audio' || t === '3d') S.tab = t; } catch { /* ignora */ }
+  loadLab();
+  try { const t = localStorage.getItem(TAB_KEY); if (t === 'video' || t === 'audio' || t === '3d' || t === 'lab') S.tab = t; } catch { /* ignora */ }
 }
 
 // Imagens, vídeos e áudios dividem a mesma tela: cada aba tem seu painel e sua linha do tempo
@@ -242,8 +243,8 @@ function clearSearch() {
   $('#tl-search').value = '';
   renderTimeline();
 }
-const cur = () => (S.tab === 'video' ? S.v : S.tab === 'audio' ? S.a : S.tab === '3d' ? S.d : S.c); // estado do painel da aba aberta
-const saveCur = () => (S.tab === 'video' ? saveVideo() : S.tab === 'audio' ? saveAudio() : S.tab === '3d' ? saveD3() : saveComposer());
+const cur = () => (S.tab === 'video' ? S.v : S.tab === 'audio' ? S.a : S.tab === '3d' ? S.d : S.tab === 'lab' ? S.l : S.c); // estado do painel da aba aberta
+const saveCur = () => (S.tab === 'video' ? saveVideo() : S.tab === 'audio' ? saveAudio() : S.tab === '3d' ? saveD3() : S.tab === 'lab' ? saveLab() : saveComposer());
 
 function switchTab(tab) {
   if (tab === S.tab) return;
@@ -258,7 +259,7 @@ function switchTab(tab) {
 }
 
 function renderTabs() {
-  $('#tabs').innerHTML = [['image', 'Imagens', 'image'], ['video', 'Vídeos', 'film'], ['audio', 'Áudio', 'music'], ['3d', '3D', 'box']]
+  $('#tabs').innerHTML = [['image', 'Imagens', 'image'], ['video', 'Vídeos', 'film'], ['audio', 'Áudio', 'music'], ['3d', '3D', 'box'], ['lab', 'Lab', 'flask']]
     .map(([k, label, icon]) => `<button class="${S.tab === k ? 'on' : ''}" role="tab" aria-selected="${S.tab === k}" data-act="tab" data-v="${k}">${svg(icon, 's16')}<span>${label}</span></button>`).join('');
 }
 let saveTimer;
@@ -401,7 +402,7 @@ function libOpenBtn(slot, cls = 'ref-add lib-open') {
 
 function setLibrary(list) {
   S.library = Array.isArray(list) ? list : [];
-  if (S.tab === 'image') renderRefs(); else if (S.tab === 'video') renderVMedia(); else if (S.tab === '3d') renderDMedia();
+  if (S.tab === 'image') renderRefs(); else if (S.tab === 'video') renderVMedia(); else if (S.tab === '3d') renderDMedia(); else if (S.tab === 'lab') renderLMedia();
   if (popEl && popEl.classList.contains('lib-pop')) renderLibraryPop();
   if (SET.open) renderLibrarySettings();
   if (LIBVIEW.el) renderLibraryView();
@@ -433,6 +434,7 @@ const LIB = { slot: 'refs', btn: null };
 function libraryInUse() {
   if (S.tab === 'video') return vLibraryInUse(LIB.slot);
   if (S.tab === '3d') return dLibraryInUse(LIB.slot);
+  if (S.tab === 'lab') return lLibraryInUse(LIB.slot);
   return new Set(S.c.refs.map((r) => r.id));
 }
 function renderLibraryPop() {
@@ -539,8 +541,8 @@ function libraryUse(id) {
     if (!popEl) closeLibraryView(); else renderLibraryView();
     return;
   }
-  if (S.tab === '3d') {
-    dUseLibrary(ref, LIB.slot);
+  if (S.tab === '3d' || S.tab === 'lab') {
+    if (S.tab === 'lab') lUseLibrary(ref, LIB.slot); else dUseLibrary(ref, LIB.slot);
     if (!popEl) closeLibraryView(); else { renderLibraryPop(); renderLibraryView(); }
     return;
   }
@@ -579,6 +581,7 @@ function renderModels() {
   if (S.tab === 'video') return renderVModels();
   if (S.tab === 'audio') return renderAModels();
   if (S.tab === '3d') return renderDModels();
+  if (S.tab === 'lab') return renderLModels();
   const box = $('#models');
   if (!S.catalogLoaded) { box.innerHTML = '<div class="pgroup-chips"><span class="chip skeleton"></span><span class="chip skeleton"></span><span class="chip skeleton"></span></div>'; return; }
   const list = enabledFamilies();
@@ -613,7 +616,7 @@ function ratioButton(r, on, act, label) {
 }
 
 function renderRatios() {
-  if (S.tab === 'audio' || S.tab === '3d') { $('#ratios').hidden = true; return; }
+  if (S.tab === 'audio' || S.tab === '3d' || S.tab === 'lab') { $('#ratios').hidden = true; return; }
   if (S.tab === 'video') return renderVRatios();
   $('#ratios').hidden = false;
   $('#ratios').innerHTML = RATIOS.map((r) => ratioButton(r, S.c.ratio === r, 'ratio')).join('');
@@ -636,6 +639,7 @@ function renderGo() {
   if (S.tab === 'video') return renderVGo();
   if (S.tab === 'audio') return renderAGo();
   if (S.tab === '3d') return renderDGo();
+  if (S.tab === 'lab') return renderLGo();
   const btn = $('#go');
   const fams = runnable();
   const hasRefs = S.c.refs.length > 0;
@@ -671,6 +675,7 @@ function renderComposer() {
   if (S.tab === 'video') { renderVModes(); renderVMedia(); renderVOpts(); }
   else if (S.tab === 'audio') renderAudioPanel();
   else if (S.tab === '3d') { renderD3Panel(); renderRatios(); return; } // o painel 3D desenha tudo o que é dele
+  else if (S.tab === 'lab') { renderLabPanel(); renderRatios(); return; }
   else { renderRefs(); renderSegs(); }
   renderModels();
   renderRatios();
@@ -689,6 +694,7 @@ async function addFiles(files) {
   if (S.tab === 'video') return vAddFiles(files);
   if (S.tab === 'audio') return aAddFiles(files);
   if (S.tab === '3d') return dAddFiles(files);
+  if (S.tab === 'lab') return lAddFiles(files);
   const imgs = [...files].filter((f) => f.type.startsWith('image/'));
   if (!imgs.length) return;
   for (const file of imgs) {
@@ -717,6 +723,7 @@ async function addFiles(files) {
 async function useAsRef(itemId, index) {
   if (S.tab === 'video') return vUseOutput(itemId, index);
   if (S.tab === '3d') return dUseOutput(itemId, index);
+  if (S.tab === 'lab') return lUseOutput(itemId, index);
   try {
     const ref = await api('/api/refs/from-output', { method: 'POST', body: { itemId, index } });
     if (!S.c.refs.some((r) => r.id === ref.id)) S.c.refs.push(ref);
@@ -734,6 +741,7 @@ async function generate() {
   if (S.tab === 'video') return vGenerate();
   if (S.tab === 'audio') return aGenerate();
   if (S.tab === '3d') return dGenerate();
+  if (S.tab === 'lab') return lGenerate();
   const btn = $('#go');
   if (!S.config.hasKey) return openSettings(true);
   if (btn.disabled) { toast(btn.dataset.tip, 'error'); return; }
@@ -772,7 +780,7 @@ function renderEmpty() {
     return;
   }
   $('#timeline').innerHTML = `<div class="empty-state"><div class="frames"><i></i><i></i><i></i></div>
-    <h3>${S.tab === 'video' ? 'Nenhum vídeo gerado ainda' : S.tab === 'audio' ? 'Nenhum áudio gerado ainda' : S.tab === '3d' ? 'Nenhum modelo 3D gerado ainda' : 'Nada gerado ainda'}</h3><p>${S.tab === 'audio' ? 'Escreva o texto' : S.tab === '3d' ? 'Descreva o objeto ou envie uma imagem dele' : 'Escreva um prompt'}, escolha os modelos e aperte <kbd>${MOD}</kbd> <kbd>Enter</kbd></p></div>`;
+    <h3>${S.tab === 'video' ? 'Nenhum vídeo gerado ainda' : S.tab === 'audio' ? 'Nenhum áudio gerado ainda' : S.tab === '3d' ? 'Nenhum modelo 3D gerado ainda' : S.tab === 'lab' ? 'Nenhum teste feito ainda' : 'Nada gerado ainda'}</h3><p>${S.tab === 'audio' ? 'Escreva o texto' : S.tab === '3d' ? 'Descreva o objeto ou envie uma imagem dele' : S.tab === 'lab' ? 'Escolha uma função do Nano Banana 3, envie uma imagem ou escreva o pedido' : 'Escreva um prompt'}, escolha os modelos e aperte <kbd>${MOD}</kbd> <kbd>Enter</kbd></p></div>`;
 }
 
 function ensureDay(key) {
@@ -806,7 +814,7 @@ function updateDayStats(key) {
   }
   $('.d-cost', sec).innerHTML = imgs ? `${est ? '≈ ' : ''}${costHTML(total)}` : '';
   $('.d-cost', sec).dataset.tip = 'Gasto do dia';
-  $('.d-count', sec).innerHTML = imgs ? `${svg(S.tab === 'video' ? 'film' : S.tab === 'audio' ? 'music' : S.tab === '3d' ? 'box' : 'image', 's14')}${imgs}` : '';
+  $('.d-count', sec).innerHTML = imgs ? `${svg(S.tab === 'video' ? 'film' : S.tab === 'audio' ? 'music' : S.tab === '3d' ? 'box' : S.tab === 'lab' ? 'flask' : 'image', 's14')}${imgs}` : '';
 }
 
 function createBatchEl(b) {
@@ -848,6 +856,7 @@ function batchMeta(b) {
   if (b.kind === 'video') return vBatchMeta(b);
   if (b.kind === 'audio') return aBatchMeta(b);
   if (b.kind === '3d') return dBatchMeta(b);
+  if (b.kind === 'lab') return lBatchMeta(b);
   const fams = [];
   for (const it of b.items) if (!fams.some((f) => f.family === it.family)) fams.push(it);
   const parts = fams.map((it) => `<span class="m">${avatarHTML(it.family, it.familyName, it.avatar)}${esc(it.familyName)}</span>`);
@@ -895,6 +904,8 @@ function tileSpecs(b) {
       specs.push(...aTileSpecs(b, it));
     } else if (b.kind === '3d') {
       specs.push(...dTileSpecs(b, it, multi ? badge : ''));
+    } else if (b.kind === 'lab') {
+      specs.push(...lTileSpecs(b, it));
     } else {
       it.outputs.forEach((out, idx) => {
         const per = it.cost != null ? it.cost / it.outputs.length : null;
@@ -1041,6 +1052,7 @@ function reuseBatch(b) {
   if (b.kind === 'video') return vReuseBatch(b);
   if (b.kind === 'audio') return aReuseBatch(b);
   if (b.kind === '3d') return dReuseBatch(b);
+  if (b.kind === 'lab') return lReuseBatch(b);
   const enabled = new Set(S.config.enabled);
   const fams = b.families.filter((k) => enabled.has(k));
   Object.assign(S.c, {
@@ -1089,7 +1101,8 @@ const LB = {
     for (const b of batches) {
       for (const it of b.items) {
         if (it.status !== 'done') continue;
-        if (b.kind === '3d') { if (it.outputs.length) out.push({ b, it, idx: 0, o: it.outputs[0] }); } else it.outputs.forEach((o, idx) => out.push({ b, it, idx, o }));
+        // 3D e Lab: um cartão por resultado, o visualizador mostra os arquivos
+        if (b.kind === '3d' || b.kind === 'lab') { if (it.outputs.length) out.push({ b, it, idx: 0, o: it.outputs[0] }); } else it.outputs.forEach((o, idx) => out.push({ b, it, idx, o }));
       }
     }
     return out;
@@ -1144,6 +1157,7 @@ const LB = {
     this.sig = sig;
     if (b.kind === '3d') return dRenderCard(this, x); // o palco 3D só é refeito quando o modelo muda
     dUnmount();
+    if (b.kind === 'lab') return lRenderCard(this, x);
     if (b.kind === 'video') { $('.lb-card', this.el).innerHTML = vCardHTML(this, x); return; }
     const facts = [
       o.w ? ['Tamanho', `${o.w} × ${o.h} px`] : null,
@@ -1183,6 +1197,7 @@ const LB = {
             <button class="icon-btn" data-act="download" data-item="${it.id}" data-idx="${idx}" ${tip('Baixar')}>${svg('download')}</button>
             <button class="icon-btn" data-act="to-video" data-item="${it.id}" data-idx="${idx}" ${tip('Criar um vídeo a partir desta imagem')}>${svg('film')}</button>
             <button class="icon-btn" data-act="to-3d" data-item="${it.id}" data-idx="${idx}" ${tip('Criar um modelo 3D a partir desta imagem')}>${svg('box')}</button>
+            <button class="icon-btn" data-act="to-lab" data-item="${it.id}" data-idx="${idx}" ${tip('Levar para o Lab: separar em camadas, recortar, mapear, editar com máscara')}>${svg('flask')}</button>
             <button class="icon-btn" data-act="variation" data-item="${it.id}" ${tip('Gerar outra com este modelo')}>${svg('refresh')}</button>
             <button class="icon-btn" data-act="lb-reuse" data-batch="${b.id}" ${tip('Levar para o painel e editar')}>${svg('pencil')}</button>
             <button class="icon-btn" data-act="del-item" data-item="${it.id}" ${tip('Apagar')}>${svg('trash')}</button>
@@ -1769,6 +1784,14 @@ async function saveKey() {
 function renderModelList() {
   const box = $('#mlist');
   if (!box) return;
+  // o Lab não tem lista para ligar e desligar: cada função usa o modelo dela
+  if (S.tab === 'lab') {
+    $('#mlist-title').textContent = 'Modelos do Lab';
+    $('#model-filter').innerHTML = '';
+    const groups = [...new Set(S.lengines.map((e) => e.name))];
+    box.innerHTML = `<div class="key-status">${S.lLoaded ? (groups.length ? `O Lab usa direto os modelos de cada função: ${esc(groups.join(', '))}. Não há nada para ligar aqui.` : esc(S.lError || 'O catálogo ainda não tem os modelos do Lab.')) : '<span class="mini-spin"></span>Carregando catálogo…'}</div>`;
+    return;
+  }
   // a lista acompanha a aba aberta: modelos de imagem ou de vídeo
   const video = S.tab === 'video';
   const audio = S.tab === 'audio';
@@ -1861,14 +1884,15 @@ function openRedoOther(btn, b) {
   const video = b.kind === 'video';
   const audio = b.kind === 'audio';
   const hasRefs = b.refs?.length > 0;
-  const list = audio ? aEnabled(b.mode) : video ? vEnabled() : enabledFamilies();
+  const lab = b.kind === 'lab';
+  const list = lab ? lEngines(b.feature).map((e) => ({ key: e.id, name: e.name, avatar: e.avatar })) : audio ? aEnabled(b.mode) : video ? vEnabled() : enabledFamilies();
   if (!list.length) return openSettings();
   popEl = document.createElement('div');
   popEl.className = 'pop';
   popEl.setAttribute('role', 'menu');
   popEl.innerHTML = list.map((f) => {
     // nos áudios a própria família já traz o preço e se dá para usar
-    const v = audio ? (f.caps && !f.caps.usable ? null : { price: null }) : video ? vPick(f, b.mode, vNeedOf(b)) : pickVariant(f, hasRefs);
+    const v = lab ? { price: null } : audio ? (f.caps && !f.caps.usable ? null : { price: null }) : video ? vPick(f, b.mode, vNeedOf(b)) : pickVariant(f, hasRefs);
     return `<button role="menuitem" data-act="pop-redo" data-key="${esc(f.key)}" data-batch="${b.id}" ${v ? '' : 'disabled'}>${avatarHTML(f.key, f.name, f.avatar)}<span>${esc(f.name)}</span><span class="price num">${v?.price != null ? `${cost(v.price)}${video ? '/s' : ''}` : ''}</span></button>`;
   }).join('');
   document.body.appendChild(popEl);
@@ -2042,7 +2066,7 @@ document.addEventListener('click', async (e) => {
     case 'reload-models':
       S.catalogLoaded = false; S.vcatalogLoaded = false; S.acatalogLoaded = false; S.dcatalogLoaded = false; renderModels(); renderModelList();
       try { await api('/api/models/refresh', { method: 'POST' }); } catch { /* segue */ }
-      await Promise.all([loadModels(), loadVModels(), loadAModels(), loadDModels()]);
+      await Promise.all([loadModels(), loadVModels(), loadAModels(), loadDModels(), loadLModels()]);
       break;
     case 'toggle-key': {
       const i = $('#key-input');
@@ -2203,7 +2227,7 @@ $('#lib-file').addEventListener('change', (e) => { libraryUpload(e.target.files)
 
 document.addEventListener('paste', (e) => {
   if (e.target.closest?.('.drawer')) return;
-  const wanted = S.tab === 'video' ? /^(image|video)\// : S.tab === 'audio' ? /^(audio|video)\// : /^image\//;
+  const wanted = S.tab === 'video' ? /^(image|video)\// : S.tab === 'audio' ? /^(audio|video)\// : S.tab === 'lab' ? /^(image\/|video\/|application\/pdf)/ : /^image\//;
   const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file' && wanted.test(i.type)).map((i) => i.getAsFile()).filter(Boolean);
   if (!files.length) return;
   e.preventDefault();
@@ -2278,7 +2302,7 @@ function connectEvents() {
   es.addEventListener('batch', (e) => upsertBatch(JSON.parse(e.data)));
   es.addEventListener('batch-removed', (e) => removeBatch(JSON.parse(e.data).id));
   es.addEventListener('balance', (e) => { setBalance(JSON.parse(e.data)); if (SET.open) renderKeyStatus(); });
-  es.addEventListener('catalog', () => { loadModels(); loadVModels(); loadAModels(); loadDModels(); });
+  es.addEventListener('catalog', () => { loadModels(); loadVModels(); loadAModels(); loadDModels(); loadLModels(); });
   es.addEventListener('catalog3d', () => loadDModels()); // chegaram os preços dos modelos 3D que não estão no painel
   es.addEventListener('library', (e) => setLibrary(JSON.parse(e.data)));
   es.addEventListener('fx', (e) => { if (S.config.currency && S.config.currency !== 'usd') { S.config.fx = JSON.parse(e.data); refreshMoney(); } });
@@ -2333,6 +2357,7 @@ async function boot() {
     loadVModels();
     loadAModels();
     loadDModels();
+    loadLModels();
     if (!S.config.hasKey) openSettings(true);
     else refreshBalance();
   } catch (e) {

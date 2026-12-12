@@ -80,7 +80,7 @@ function vPick(f, mode = S.v.mode, need = vNeed()) {
       if (videos && !c.videos) continue;
       if (videos && !images && c.refsRequired) continue; // só vídeo, mas o modelo exige imagem
     }
-    if (mode === 'edit' && (!c.video || (images && !c.refs))) continue;
+    if (mode === 'edit' && (!c.video || (images && !c.refs) || (c.refsRequired && images < (c.refsMin || 1)))) continue;
     if (mode === 'extend' && !c.video) continue;
     return v;
   }
@@ -98,7 +98,12 @@ function vWhyNot(mode = S.v.mode, need = vNeed(), f = null) {
     if (need.videos && !need.images && c?.refsRequired) return 'Precisa de pelo menos uma imagem de referência';
     return 'Não aceita imagens de referência';
   }
-  if (mode === 'edit') return need.images && (!f || vMode('edit').kinds.some((k) => vKindFits(f, 'edit', k))) ? 'Não aceita imagens de referência na edição' : 'Não edita vídeos';
+  if (mode === 'edit') {
+    const fits = !f || vMode('edit').kinds.some((k) => vKindFits(f, 'edit', k));
+    const needsImage = f && !need.images && vMode('edit').kinds.some((k) => vKindFits(f, 'edit', k) && f.variants[k]?.caps?.refsRequired);
+    if (needsImage) return 'Só edita com uma imagem de referência junto do vídeo';
+    return need.images && fits ? 'Não aceita imagens de referência na edição' : 'Não edita vídeos';
+  }
   return 'Não estende vídeos';
 }
 
